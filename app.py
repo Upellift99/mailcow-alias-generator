@@ -445,8 +445,11 @@ def current_user(config):
 
 def _session_proof(config, user_id, user_config):
     """Ties a session to the current password: changing it ends the session."""
-    message = f"{user_id}:{user_config.get('password')}".encode()
-    return hmac.new(str(config['api_key']).encode(), message, hashlib.sha256).hexdigest()
+    # scrypt: legacy plaintext passwords must stay costly to guess from a cookie.
+    # Only computed once the cookie's signature is known to be ours.
+    salt = f"{config['api_key']}:{user_id}".encode()
+    return hashlib.scrypt(str(user_config.get('password')).encode(), salt=salt,
+                          n=2**14, r=8, p=1).hex()
 
 
 def require_session(view):
