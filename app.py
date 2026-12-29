@@ -7,11 +7,13 @@ Flask server to automatically create aliases via mailcow API
 import os
 import json
 import hmac
+import hashlib
+from functools import wraps
 import requests
 from flask import Flask, request, jsonify, send_from_directory
-from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash
 import logging
 from datetime import datetime, timedelta
@@ -61,8 +63,11 @@ logger = logging.getLogger(__name__)
 # Prefixes used by Werkzeug-generated password hashes.
 _HASH_PREFIXES = ('pbkdf2:', 'scrypt:', 'argon2')
 
+# Login session: a signed, HttpOnly cookie, checked by every protected route.
+SESSION_COOKIE = 'alias_session'
+SESSION_MAX_AGE = 12 * 3600  # seconds
+
 app = Flask(__name__)
-CORS(app)
 
 # Rate limiting (brute-force protection). Limits are opt-in per route via the
 # decorator below. Uses in-memory storage by default — note that with multiple
@@ -411,6 +416,55 @@ def authenticate_user(password, config):
 
     return None
 
+def _session_serializer(config):
+    """Signer for session cookies.
+
+    The key is derived from the mailcow API key: it is secret, mandatory, and
+    shared by all gunicorn workers, so there is nothing more to configure.
+    """
+    key = hmac.new(str(config['api_key']).encode(), b'alias-generator-session',
+                   hashlib.sha256).digest()
+    return URLSafeTimedSerializer(key, salt='session')
+
+
+def current_user(config):
+    """Return (user_id, user_config) for a valid session cookie, else None."""
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return None
+    try:
+        session = _session_serializer(config).loads(token, max_age=SESSION_MAX_AGE)
+        user_id, proof = session['user'], session['proof']
+        user_config = config.get('users', {})[user_id]
+    except (BadSignature, KeyError, TypeError):
+        return None
+    if not hmac.compare_digest(str(proof), _session_proof(config, user_id, user_config)):
+        return None
+    return user_id, user_config
+
+
+def _session_proof(config, user_id, user_config):
+    """Ties a session to the current password: changing it ends the session."""
+    # scrypt: legacy plaintext passwords must stay costly to guess from a cookie.
+    # Only computed once the cookie's signature is known to be ours.
+    salt = f"{config['api_key']}:{user_id}".encode()
+    return hashlib.scrypt(str(user_config.get('password')).encode(), salt=salt,
+                          n=2**14, r=8, p=1).hex()
+
+
+def require_session(view):
+    """Reject the request unless it carries a valid session cookie."""
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        config = load_config()
+        if not config:
+            return jsonify({'error': 'Invalid configuration'}), 500
+        if not current_user(config):
+            return jsonify({'error': 'Authentication required'}), 401
+        return view(*args, **kwargs)
+    return wrapper
+
+
 @app.route('/')
 def index():
     """Home page"""
@@ -438,6 +492,7 @@ def altcha_js():
 
 
 @app.route('/api/create-alias', methods=['POST'])
+@require_session
 def create_alias():
     """Endpoint to create an alias"""
     
@@ -525,13 +580,15 @@ def status():
         response = requests.get(api_url, headers=headers, timeout=5)
         
         if response.status_code == 200:
-            return jsonify({
-                'status': 'ok',
-                'mailcow_url': config['mailcow_url'],
-                'domains': config.get('domains', []),
-                'default_domain': config.get('default_domain'),
-                'connection': 'success'
-            })
+            result = {'status': 'ok', 'connection': 'success'}
+            # The health check only needs the HTTP status; details are for users.
+            if current_user(config):
+                result.update({
+                    'mailcow_url': config['mailcow_url'],
+                    'domains': config.get('domains', []),
+                    'default_domain': config.get('default_domain'),
+                })
+            return jsonify(result)
         else:
             return jsonify({
                 'status': 'error',
@@ -547,7 +604,7 @@ def status():
 
 @app.route('/api/config')
 def get_config():
-    """Endpoint to get public configuration information"""
+    """Captcha settings for the login page, plus user settings once logged in"""
     config = load_config()
     
     if not config:
@@ -555,15 +612,6 @@ def get_config():
             'status': 'error',
             'message': 'Invalid configuration'
         }), 500
-    
-    # Get user info from query parameter if provided (for authenticated requests)
-    user_id = request.args.get('user_id')
-    default_redirect = 'user@example.com'
-    
-    # If user_id is provided, get user-specific default redirect
-    if user_id and config.get('users', {}).get(user_id):
-        user_config = config['users'][user_id]
-        default_redirect = user_config.get('default_redirect', default_redirect)
     
     # Tell the frontend which URL the ALTCHA widget should use for its challenge.
     # Local provider serves it from this app; GateCHA serves it from its own host.
@@ -575,16 +623,24 @@ def get_config():
     else:
         altcha_challenge_url = '/api/altcha/challenge'
 
-    return jsonify({
-        'version': __version__,
-        'domains': config.get('domains', [config.get('domain', 'example.com')]),
-        'default_domain': config.get('default_domain', config.get('domains', ['example.com'])[0]),
-        'default_redirect': default_redirect,
+    result = {
+        'authenticated': False,
         'altcha_enabled': config.get('altcha_enabled', False),
         'altcha_provider': altcha_provider,
         'altcha_challenge_url': altcha_challenge_url,
-        'multi_user_enabled': bool(config.get('users'))
-    })
+    }
+
+    user = current_user(config)
+    if user:
+        result.update({
+            'authenticated': True,
+            'version': __version__,
+            'domains': config.get('domains', [config.get('domain', 'example.com')]),
+            'default_domain': config.get('default_domain', config.get('domains', ['example.com'])[0]),
+            'default_redirect': user[1].get('default_redirect', 'user@example.com'),
+            'multi_user_enabled': True,
+        })
+    return jsonify(result)
 
 @app.route('/api/altcha/challenge', methods=['GET'])
 def get_altcha_challenge():
@@ -652,7 +708,7 @@ def authenticate():
         
         if user_info:
             logger.info(f"User authenticated: {user_info['user_id']} ({user_info['description']})")
-            return jsonify({
+            response = jsonify({
                 'success': True,
                 'message': 'Authentication successful',
                 'user': {
@@ -661,6 +717,17 @@ def authenticate():
                     'description': user_info['description']
                 }
             })
+            user_id = user_info['user_id']
+            token = _session_serializer(config).dumps({
+                'user': user_id,
+                'proof': _session_proof(config, user_id, config['users'][user_id]),
+            })
+            # Plain HTTP must keep working for local installs; behind a TLS
+            # proxy the cookie is never sent in clear.
+            https = request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https'
+            response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_MAX_AGE,
+                                httponly=True, samesite='Strict', secure=https)
+            return response
         else:
             logger.warning("Failed authentication attempt")
             return jsonify({'error': 'Invalid password'}), 401
@@ -668,6 +735,14 @@ def authenticate():
     except Exception as e:
         logger.error(f"Authentication error: {e}")
         return jsonify({'error': 'Internal server error'}), 500
+
+@app.route('/api/logout', methods=['POST'])
+def logout():
+    """Drop the session cookie"""
+    response = jsonify({'success': True})
+    response.delete_cookie(SESSION_COOKIE, samesite='Strict', httponly=True)
+    return response
+
 
 if __name__ == '__main__':
     # Load configuration to get port
