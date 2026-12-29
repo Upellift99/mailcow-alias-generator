@@ -187,15 +187,15 @@
         // Load configuration from API
         async function loadConfig() {
             try {
-                // Include user_id in request if available
-                let configUrl = '/api/config';
-                if (currentUser && currentUser.id) {
-                    configUrl += `?user_id=${encodeURIComponent(currentUser.id)}`;
-                }
-
-                const response = await fetch(configUrl);
+                const response = await fetch('/api/config');
                 if (response.ok) {
-                    appConfig = await response.json();
+                    const config = await response.json();
+                    // The server decides who is logged in, not sessionStorage
+                    if (!config.authenticated) {
+                        logout();
+                        return;
+                    }
+                    appConfig = config;
 
                     // Show the app version in the footer (we are authenticated here)
                     if (appConfig.version) {
@@ -294,6 +294,11 @@
                         redirectTo: redirectTo
                     })
                 });
+
+                if (response.status === 401) {
+                    logout();
+                    return;
+                }
 
                 const result = await response.json();
 
@@ -396,7 +401,9 @@
             }
         }
 
-        function logout() {
+        async function logout() {
+            // Leave the page even if the server cannot be reached
+            await fetch('/api/logout', { method: 'POST' }).catch(() => {});
             sessionStorage.removeItem('authenticated');
             sessionStorage.removeItem('user_info');
             window.location.href = '/login';

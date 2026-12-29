@@ -169,14 +169,19 @@ All mail to that alias now lands in your redirect inbox, and you know which serv
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/create-alias` | Create an alias (`{"alias": "...", "redirectTo": "..."}`) |
-| `POST` | `/api/auth` | Authenticate (`{"password": "...", "altcha": "..."}`) — rate-limited |
-| `GET` | `/api/config` | Public config (domains, version, captcha settings) |
-| `GET` | `/api/status` | Health/connectivity to mailcow |
+| `POST` | `/api/create-alias` | Create an alias (`{"alias": "...", "redirectTo": "..."}`) — **login required** |
+| `POST` | `/api/auth` | Authenticate (`{"password": "...", "altcha": "..."}`), sets the session cookie — rate-limited |
+| `POST` | `/api/logout` | End the session |
+| `GET` | `/api/config` | Captcha settings; domains, version and default redirect once logged in |
+| `GET` | `/api/status` | Health/connectivity to mailcow; server details once logged in |
 | `GET` | `/api/altcha/challenge` | ALTCHA challenge (local provider) |
 
 ```bash
-curl -X POST http://localhost:5000/api/create-alias \
+# Log in once (with the captcha enabled, "altcha" is required too)
+curl -c cookies.txt -X POST http://localhost:5000/api/auth \
+  -H "Content-Type: application/json" -d '{"password": "your-password"}'
+
+curl -b cookies.txt -X POST http://localhost:5000/api/create-alias \
   -H "Content-Type: application/json" \
   -d '{"alias": "github5678@example.com", "redirectTo": "you@example.com"}'
 ```
@@ -184,6 +189,7 @@ curl -X POST http://localhost:5000/api/create-alias \
 ## 🔒 Security
 
 - **Hashed passwords** (Werkzeug, constant-time) — see [hashing](#3-hash-user-passwords-recommended).
+- **Server-side sessions**: every alias creation requires a signed, `HttpOnly`, `SameSite=Strict` cookie, valid for 12 hours. Changing a user's password ends their sessions.
 - **Login rate limiting**: `/api/auth` is capped (default **10/min, 50/hour per IP**); exceeding it returns HTTP 429. Counters are in memory by default — with several Gunicorn workers each keeps its own, so set `RATELIMIT_STORAGE_URI` (e.g. `redis://redis:6379`) for a strict shared limit.
 - **Optional ALTCHA captcha** against automated abuse.
 - **Read-only config mount** and a **non-root** container user (UID 1000).

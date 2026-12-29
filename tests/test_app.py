@@ -43,6 +43,12 @@ def client(monkeypatch):
     return app_module.app.test_client()
 
 
+@pytest.fixture
+def logged_in(client):
+    assert client.post("/api/auth", json={"password": "plain-pass"}).status_code == 200
+    return client
+
+
 # --- password_matches -------------------------------------------------------
 
 def test_password_matches_hashed():
@@ -71,13 +77,23 @@ def test_authenticate_user_hashed_and_legacy():
 
 # --- /api/config ------------------------------------------------------------
 
-def test_config_local_provider(client):
-    data = client.get("/api/config").get_json()
+def test_config_local_provider(logged_in):
+    data = logged_in.get("/api/config").get_json()
+    assert data["authenticated"] is True
+    assert data["default_redirect"] == "bob@example.com"
     assert data["altcha_provider"] == "local"
     assert data["altcha_challenge_url"] == "/api/altcha/challenge"
     assert data["domains"] == ["example.com", "example2.com"]
     assert data["multi_user_enabled"] is True
     assert data["version"] == app_module.__version__
+
+
+def test_config_hides_everything_but_the_captcha_when_logged_out(client):
+    # ?user_id= used to return that user's private redirect address.
+    data = client.get("/api/config?user_id=alice").get_json()
+    assert set(data) == {"authenticated", "altcha_enabled", "altcha_provider",
+                         "altcha_challenge_url"}
+    assert data["authenticated"] is False
 
 
 def test_config_gatecha_provider(client, monkeypatch):
@@ -91,22 +107,79 @@ def test_config_gatecha_provider(client, monkeypatch):
 
 # --- /api/create-alias ------------------------------------------------------
 
-def test_create_alias_missing_fields(client):
-    r = client.post("/api/create-alias", json={"alias": "", "redirectTo": ""})
+ALIAS = {"alias": "svc1234@example.com", "redirectTo": "me@example.com"}
+
+
+@pytest.fixture
+def created(monkeypatch):
+    calls = []
+    monkeypatch.setattr(app_module, "create_mailcow_alias",
+                        lambda *a: calls.append(a) or (True, "ok"))
+    return calls
+
+
+def test_create_alias_requires_login(client, created):
+    assert client.post("/api/create-alias", json=ALIAS).status_code == 401
+    assert created == []
+
+
+@pytest.mark.parametrize("token", ["", "x", "bob", "eyJ1c2VyIjoiYm9iIn0.a.b"])
+def test_create_alias_rejects_forged_cookie(client, created, token):
+    client.set_cookie(app_module.SESSION_COOKIE, token)
+    assert client.post("/api/create-alias", json=ALIAS).status_code == 401
+    assert created == []
+
+
+def test_create_alias_rejects_cookie_signed_with_another_key(client, created):
+    other = dict(TEST_CONFIG, api_key="OTHER")
+    client.set_cookie(app_module.SESSION_COOKIE, app_module._session_serializer(other).dumps(
+        {"user": "bob", "proof": app_module._session_proof(other, "bob", other["users"]["bob"])}))
+    assert client.post("/api/create-alias", json=ALIAS).status_code == 401
+    assert created == []
+
+
+def test_session_expires(logged_in, created, monkeypatch):
+    monkeypatch.setattr(app_module, "SESSION_MAX_AGE", -1)
+    assert logged_in.post("/api/create-alias", json=ALIAS).status_code == 401
+    assert created == []
+
+
+@pytest.mark.parametrize("users", [
+    {},
+    {"bob": dict(TEST_CONFIG["users"]["bob"], password="new-pass")},
+])
+def test_session_ends_when_user_is_removed_or_password_changes(logged_in, created, monkeypatch, users):
+    monkeypatch.setattr(app_module, "load_config", lambda: dict(TEST_CONFIG, users=users))
+    assert logged_in.post("/api/create-alias", json=ALIAS).status_code == 401
+    assert created == []
+
+
+def test_logout_ends_session(logged_in, created):
+    logged_in.post("/api/logout")
+    assert logged_in.post("/api/create-alias", json=ALIAS).status_code == 401
+
+
+def test_no_cross_origin_access(client):
+    r = client.get("/api/config", headers={"Origin": "https://evil.test"})
+    assert "Access-Control-Allow-Origin" not in r.headers
+
+
+def test_create_alias_missing_fields(logged_in):
+    r = logged_in.post("/api/create-alias", json={"alias": "", "redirectTo": ""})
     assert r.status_code == 400
 
 
-def test_create_alias_disallowed_domain(client):
-    r = client.post("/api/create-alias",
+def test_create_alias_disallowed_domain(logged_in):
+    r = logged_in.post("/api/create-alias",
                     json={"alias": "x@notallowed.com", "redirectTo": "me@example.com"})
     assert r.status_code == 400
     assert "allowed domains" in r.get_json()["error"]
 
 
-def test_create_alias_success(client, monkeypatch):
+def test_create_alias_success(logged_in, monkeypatch):
     monkeypatch.setattr(app_module, "create_mailcow_alias",
                         lambda alias, redirect, config: (True, "Alias created successfully"))
-    r = client.post("/api/create-alias",
+    r = logged_in.post("/api/create-alias",
                     json={"alias": "svc1234@example.com", "redirectTo": "me@example.com"})
     assert r.status_code == 200
     body = r.get_json()
@@ -114,12 +187,12 @@ def test_create_alias_success(client, monkeypatch):
     assert body["alias"] == "svc1234@example.com"
 
 
-def test_create_alias_does_not_leak_exception(client, monkeypatch):
+def test_create_alias_does_not_leak_exception(logged_in, monkeypatch):
     # On failure, the client must get a clean message, never a stack trace.
     def boom(alias, redirect, config):
         return False, "Unexpected error while creating the alias"
     monkeypatch.setattr(app_module, "create_mailcow_alias", boom)
-    r = client.post("/api/create-alias",
+    r = logged_in.post("/api/create-alias",
                     json={"alias": "svc@example.com", "redirectTo": "me@example.com"})
     assert r.status_code == 400
     assert "Traceback" not in str(r.get_json())
@@ -241,9 +314,32 @@ def test_auth_success(client):
     assert r.get_json()["user"]["id"] == "bob"
 
 
+@pytest.mark.parametrize("proto,secure", [("https", True), ("http", False)])
+def test_session_cookie_flags(client, proto, secure):
+    r = client.post("/api/auth", json={"password": "plain-pass"},
+                    headers={"X-Forwarded-Proto": proto})
+    cookie = r.headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    assert ("Secure" in cookie) is secure
+    assert "plain-pass" not in cookie
+
+
 def test_auth_wrong_password(client):
     r = client.post("/api/auth", json={"password": "nope"})
     assert r.status_code == 401
+    assert "Set-Cookie" not in r.headers
+
+
+# --- /api/status ------------------------------------------------------------
+
+def test_status_shows_details_only_when_logged_in(client, monkeypatch):
+    monkeypatch.setattr(app_module.requests, "get",
+                        lambda *a, **k: SimpleNamespace(status_code=200))
+    r = client.get("/api/status")
+    assert r.status_code == 200
+    assert r.get_json() == {"status": "ok", "connection": "success"}
+    client.post("/api/auth", json={"password": "plain-pass"})
+    assert client.get("/api/status").get_json()["mailcow_url"] == "https://mail.test"
 
 
 # --- rate limiting ----------------------------------------------------------
