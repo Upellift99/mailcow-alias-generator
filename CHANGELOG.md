@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.11](https://github.com/Upellift99/mailcow-alias-generator/compare/v1.0.10...v1.0.11) (2026-12-29)
+
+
+### Bug Fixes
+
+* update altcha requirement from &lt;3.0.0,&gt;=2.5.0 to &gt;=2.6.0,&lt;3.0.0 ([#50](https://github.com/Upellift99/mailcow-alias-generator/issues/50)) ([59cb647](https://github.com/Upellift99/mailcow-alias-generator/commit/59cb647d8ea49d56675ae1955532dbdb770354fd))
+
 ## [1.0.10](https://github.com/Upellift99/mailcow-alias-generator/compare/v1.0.9...v1.0.10) (2026-11-28)
 
 
