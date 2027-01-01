@@ -5,7 +5,6 @@ Flask server to automatically create aliases via mailcow API
 """
 
 import os
-import re
 import json
 import hmac
 import hashlib
@@ -184,7 +183,8 @@ def parse_redirects(value):
     addresses = []
     for address in value.split(','):
         address = address.strip().lower()
-        if not re.fullmatch(r'[^@\s,;<>"]+@[^@\s,;<>"]+', address):
+        local, _, domain = address.partition('@')
+        if not local or not domain or '@' in domain or any(c.isspace() or c in ';<>"' for c in address):
             return None
         if address not in addresses:
             addresses.append(address)
