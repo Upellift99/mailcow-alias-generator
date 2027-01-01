@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/Upellift99/mailcow-alias-generator/compare/v1.0.11...v1.1.0) (2027-01-01)
+
+
+### Features
+
+* optional second redirect address ([#54](https://github.com/Upellift99/mailcow-alias-generator/issues/54)) ([0076af9](https://github.com/Upellift99/mailcow-alias-generator/commit/0076af9e0366dbde988e5fd11bbe2a4034914df5))
+
+
+### Bug Fixes
+
+* enforce login on the server ([#52](https://github.com/Upellift99/mailcow-alias-generator/issues/52)) ([bb05061](https://github.com/Upellift99/mailcow-alias-generator/commit/bb05061109e2a024831c4b2b3caedda969a7033d))
+
 ## [1.0.11](https://github.com/Upellift99/mailcow-alias-generator/compare/v1.0.10...v1.0.11) (2026-12-29)
 
 
