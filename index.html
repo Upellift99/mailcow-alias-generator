@@ -102,6 +102,12 @@
                                            value="" required>
                                 </div>
 
+                                <div class="mb-3">
+                                    <label for="redirectTo2" class="form-label">Second address <span class="text-muted">(optional)</span>:</label>
+                                    <input type="email" class="form-control" id="redirectTo2" name="redirectTo2"
+                                           placeholder="Also deliver to...">
+                                </div>
+
                                 <div class="preview-box p-3 mb-3">
                                     <div class="fw-semibold text-muted mb-2">Alias preview:</div>
                                     <div class="preview-email" id="previewEmail">service1234@example.com</div>
@@ -268,7 +274,10 @@
             e.preventDefault();
 
             const serviceName = serviceNameInput.value.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const redirectTo = document.getElementById('redirectTo').value;
+            const redirectTo = [redirectToInput.value, document.getElementById('redirectTo2').value]
+                .map(address => address.trim())
+                .filter(Boolean)
+                .join(',');
             const selectedDomain = domainSelect.value || appConfig.default_domain;
 
             if (!serviceName) {

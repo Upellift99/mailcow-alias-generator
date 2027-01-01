@@ -160,7 +160,7 @@ In `gatecha` mode the widget fetches its challenge from `GET {gatecha_url}/api/v
 ## 🎯 Usage
 
 1. Open the app and log in with your user password (and solve the captcha if enabled).
-2. Type a service name (e.g. `supabase`), pick a domain, check the redirect address.
+2. Type a service name (e.g. `supabase`), pick a domain, check the redirect address. Optionally add a second address to deliver to both.
 3. Click **Create Alias** — you get something like `supabase1234@example.com`, with a copy button and QR code.
 
 All mail to that alias now lands in your redirect inbox, and you know which service leaked your address.
@@ -169,7 +169,7 @@ All mail to that alias now lands in your redirect inbox, and you know which serv
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/create-alias` | Create an alias (`{"alias": "...", "redirectTo": "..."}`) — **login required** |
+| `POST` | `/api/create-alias` | Create an alias (`{"alias": "...", "redirectTo": "..."}`; `redirectTo` takes up to two comma-separated addresses) — **login required** |
 | `POST` | `/api/auth` | Authenticate (`{"password": "...", "altcha": "..."}`), sets the session cookie — rate-limited |
 | `POST` | `/api/logout` | End the session |
 | `GET` | `/api/config` | Captcha settings; domains, version and default redirect once logged in |
