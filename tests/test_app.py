@@ -187,6 +187,32 @@ def test_create_alias_success(logged_in, monkeypatch):
     assert body["alias"] == "svc1234@example.com"
 
 
+@pytest.mark.parametrize("sent, expected", [
+    ("me@example.com,you@example.com", "me@example.com,you@example.com"),
+    (" Me@example.com , you@example.com ", "me@example.com,you@example.com"),
+    ("me@example.com,ME@example.com", "me@example.com"),
+])
+def test_create_alias_two_redirects(logged_in, monkeypatch, sent, expected):
+    seen = []
+    monkeypatch.setattr(app_module, "create_mailcow_alias",
+                        lambda alias, redirect, config: (seen.append(redirect), (True, "ok"))[1])
+    r = logged_in.post("/api/create-alias",
+                    json={"alias": "svc1234@example.com", "redirectTo": sent})
+    assert r.status_code == 200
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("sent", [
+    "me@example.com,", "me@example.com,nope", "me@example.com you@example.com",
+    "a@example.com,b@example.com,c@example.com",
+])
+def test_create_alias_rejects_bad_redirects(logged_in, created, sent):
+    r = logged_in.post("/api/create-alias",
+                    json={"alias": "svc1234@example.com", "redirectTo": sent})
+    assert r.status_code == 400
+    assert created == []
+
+
 def test_create_alias_does_not_leak_exception(logged_in, monkeypatch):
     # On failure, the client must get a clean message, never a stack trace.
     def boom(alias, redirect, config):

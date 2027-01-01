@@ -176,6 +176,20 @@ def load_config():
         logger.error(f"Error loading configuration: {e}")
         return None
 
+MAX_REDIRECTS = 2
+
+def parse_redirects(value):
+    """Split a comma-separated redirect list; None if an address is invalid or there are too many"""
+    addresses = []
+    for address in value.split(','):
+        address = address.strip().lower()
+        local, _, domain = address.partition('@')
+        if not local or not domain or '@' in domain or any(c.isspace() or c in ';<>"' for c in address):
+            return None
+        if address not in addresses:
+            addresses.append(address)
+    return addresses if len(addresses) <= MAX_REDIRECTS else None
+
 def create_mailcow_alias(alias_email, redirect_to, config):
     """Create an alias in mailcow via API"""
     
@@ -515,8 +529,11 @@ def create_alias():
             return jsonify({'error': 'Alias and redirect address required'}), 400
 
         # Check email format
-        if '@' not in alias_email or '@' not in redirect_to:
+        redirects = parse_redirects(redirect_to)
+        if '@' not in alias_email or not redirects:
             return jsonify({'error': 'Invalid email format'}), 400
+        # mailcow expects several destinations as a comma-separated list
+        redirect_to = ','.join(redirects)
 
         # Check that alias uses one of the allowed domains
         allowed_domains = config.get('domains', [])
